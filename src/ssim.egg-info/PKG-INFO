@@ -1,0 +1,14 @@
+Metadata-Version: 2.4
+Name: ssim
+Version: 0.1.0
+Summary: Small helpers for VASP and MACE solid-state simulations
+Requires-Python: >=3.10
+Requires-Dist: numpy
+Requires-Dist: pandas
+Requires-Dist: matplotlib
+Requires-Dist: ase
+Requires-Dist: phonopy
+Requires-Dist: spglib
+Requires-Dist: seekpath
+Provides-Extra: mace
+Requires-Dist: mace-torch; extra == "mace"

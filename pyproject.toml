@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ssim"
+version = "0.1.0"
+description = "Small helpers for VASP and MACE solid-state simulations"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas",
+    "matplotlib",
+    "ase",
+    "phonopy",
+    "spglib",
+    "seekpath",
+]
+
+[project.optional-dependencies]
+mace = ["mace-torch"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,10 @@
+numpy
+pandas
+matplotlib
+ase
+phonopy
+spglib
+seekpath
+
+[mace]
+mace-torch

@@ -1,0 +1,9 @@
+pyproject.toml
+src/ssim/__init__.py
+src/ssim/structures.py
+src/ssim/style.py
+src/ssim.egg-info/PKG-INFO
+src/ssim.egg-info/SOURCES.txt
+src/ssim.egg-info/dependency_links.txt
+src/ssim.egg-info/requires.txt
+src/ssim.egg-info/top_level.txt
