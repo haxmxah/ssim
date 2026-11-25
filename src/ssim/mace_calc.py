@@ -1,4 +1,5 @@
 """Structure relaxation with any ASE calculator (e.g. MACE)."""
+import pandas as pd
 
 from ase.constraints import FixSymmetry
 from ase.filters import FrechetCellFilter
@@ -86,4 +87,44 @@ def relaxation_summary(before, after, calc, symprec=1e-3):
     for key in ("a", "b", "c", "volume"):
         old, new = summary[f"{key}_before"], summary[f"{key}_after"]
         summary[f"{key}_change_percent"] = 100 * (new - old) / old
-    return summary
+
+    rows = {
+        "Space group": [
+            summary["space_group_before"],
+            summary["space_group_after"],
+            "",
+        ],
+        "Energy (eV/f.u.)": [
+            summary["energy_per_fu_eV_before"],
+            summary["energy_per_fu_eV_after"],
+            "",
+        ],
+        "a (Å)": [
+            summary["a_before"],
+            summary["a_after"],
+            summary["a_change_percent"],
+        ],
+        "b (Å)": [
+            summary["b_before"],
+            summary["b_after"],
+            summary["b_change_percent"],
+        ],
+        "c (Å)": [
+            summary["c_before"],
+            summary["c_after"],
+            summary["c_change_percent"],
+        ],
+        "Volume (Å³)": [
+            summary["volume_before"],
+            summary["volume_after"],
+            summary["volume_change_percent"],
+        ],
+    }
+
+    df = pd.DataFrame.from_dict(
+        rows,
+        orient="index",
+        columns=["Before", "After", "Change (%)"],
+    )
+
+    return df
