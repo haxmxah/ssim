@@ -17,7 +17,7 @@ from ssim import structures
 
 def check_conversion_roundtrip():
     atoms = bulk("NaCl", "rocksalt", a=5.64)
-    back = structures.to_ase(structures.to_phonopy(atoms))
+    back = structures.from_phonopy_to_ase(structures.from_ase_to_phonopy(atoms))
 
     assert np.allclose(atoms.cell[:], back.cell[:])
     assert np.allclose(
@@ -33,7 +33,7 @@ def check_space_group():
     assert (symbol, number) == ("Fm-3m", 225), (symbol, number)
 
     # Same answer from the PhonopyAtoms version
-    cell = structures.to_phonopy(atoms)
+    cell = structures.from_ase_to_phonopy(atoms)
     assert structures.space_group(cell) == (symbol, number)
     print(f"Space group of NaCl: {symbol} ({number}): OK")
 

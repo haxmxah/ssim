@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from ssim.phonons import min_supercell
-from ssim.structures import get_seekpath, space_group, to_ase
+from ssim.structures import get_seekpath, space_group, from_phonopy_to_ase
 
 
 def imaginary_modes(
@@ -121,7 +121,7 @@ def modulated_structure(phonon, q, bands, phases, amplitude, dim):
         if phase is not None
     ]
     phonon.run_modulations(dim, modulations)
-    return to_ase(phonon.modulation.modulated_supercell)
+    return from_phonopy_to_ase(phonon.modulation.modulated_supercell)
 
 
 def distortion_subgroups(

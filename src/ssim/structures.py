@@ -14,8 +14,17 @@ GREEK = {
     "SIGMA": r"\Sigma",
 }
 
+def from_spglib_to_ase(cell: tuple) -> Atoms:
+    """Convert a spglib cell object to a periodic ASE atoms object."""
+    return Atoms(
+        numbers=cell[2],
+        scaled_positions=cell[1],
+        cell=cell[0],
+        pbc=True,
+    )
 
-def to_ase(cell: PhonopyAtoms) -> Atoms:
+
+def from_phonopy_to_ase(cell: PhonopyAtoms) -> Atoms:
     """Convert a PhonopyAtoms object to a periodic ASE Atoms object."""
     return Atoms(
         symbols=cell.symbols,
@@ -25,7 +34,7 @@ def to_ase(cell: PhonopyAtoms) -> Atoms:
     )
 
 
-def to_phonopy(atoms: Atoms) -> PhonopyAtoms:
+def from_ase_to_phonopy(atoms: Atoms) -> PhonopyAtoms:
     """Convert an ASE Atoms object to a PhonopyAtoms object."""
     return PhonopyAtoms(
         symbols=atoms.get_chemical_symbols(),

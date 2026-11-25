@@ -17,8 +17,8 @@ from ssim.structures import (
     band_path,
     get_seekpath,
     interplanar_spacings,
-    to_ase,
-    to_phonopy,
+    from_phonopy_to_ase,
+    from_ase_to_phonopy,
 )
 
 
@@ -47,7 +47,7 @@ def build(
         from symmetry.
     """
     if not isinstance(atoms, PhonopyAtoms):
-        atoms = to_phonopy(atoms)
+        atoms = from_ase_to_phonopy(atoms)
 
     supercell_matrix = np.array(supercell_matrix)
     if supercell_matrix.shape == (3,):
@@ -81,7 +81,7 @@ def compute_forces(phonon, calc, verbose=True):
     supercells = phonon.supercells_with_displacements
     forces = []
     for i, supercell in enumerate(supercells, start=1):
-        atoms = to_ase(supercell)
+        atoms = from_phonopy_to_ase(supercell)
         atoms.calc = calc
         forces.append(atoms.get_forces())
         if verbose:
