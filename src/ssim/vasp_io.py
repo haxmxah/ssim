@@ -8,14 +8,18 @@ import pandas as pd
 from ase.io import read
 from ase.units import GPa
 from phonopy.interface.calculator import write_crystal_structure
+from pyxtal.symmetry import Group
+import spglib
+from ase import Atoms
+
 
 from ssim.structures import (
     interplanar_spacings,
     lattice_parameters,
     n_formula_units,
     space_group,
+    standard_cells
 )
-
 
 def read_relaxation(filename):
     """
@@ -54,7 +58,6 @@ def read_relaxation(filename):
         })
     return pd.DataFrame(rows)
 
-
 def read_final(filename, symprec=1e-3):
     """
     Summarise the last ionic step of a VASP run (OUTCAR or vasprun.xml).
@@ -64,8 +67,8 @@ def read_final(filename, symprec=1e-3):
     dict with the formula, number of formula units, energy (eV, per atom
     and per formula unit), max force (eV/Å) and the atom it acts on,
     pressure and max stress component (GPa), lattice parameters,
-    space group, number of ionic steps and whether the relaxation
-    converged.
+    initial/final space groups and centrosymmetry, number of ionic steps,
+    and whether the relaxation converged.
 
     relaxation_converged is read from the OUTCAR line "reached required
     accuracy". It is None for vasprun.xml files, and also False for
@@ -73,13 +76,16 @@ def read_final(filename, symprec=1e-3):
     """
     filename = Path(filename)
     frames = read(filename, index=":")
+    initial_atoms = frames[0]
     atoms = frames[-1]
     n_fu = n_formula_units(atoms)
 
     energy = atoms.get_potential_energy()
     force_norms = np.linalg.norm(atoms.get_forces(), axis=1)
     stress_gpa = -atoms.get_stress() / GPa
-    symbol, number = space_group(atoms, symprec=symprec)
+
+    init_symbol, init_number = space_group(initial_atoms, symprec=symprec)
+    final_symbol, final_number = space_group(atoms, symprec=symprec)
 
     converged = None
     if "OUTCAR" in filename.name:
@@ -97,12 +103,24 @@ def read_final(filename, symprec=1e-3):
         "pressure_GPa": stress_gpa[:3].mean(),
         "max_stress_GPa": np.abs(stress_gpa).max(),
         "volume_per_fu_ang3": atoms.get_volume() / n_fu,
-        "space_group": f"{symbol} ({number})",
+        "initial_space_group": f"{init_symbol} ({init_number})",
+        "is_initial_centrosymmetric": bool(Group(init_number).inversion),
+        "final_space_group": f"{final_symbol} ({final_number})",
+        "is_final_centrosymmetric": bool(Group(final_number).inversion),
         "n_ionic_steps": len(frames),
         "relaxation_converged": converged,
     }
     summary.update(lattice_parameters(atoms))
+
+    conventional, primitive = standard_cells(atoms, symprec=symprec)
+    for prefix, cell_atoms in (("conv", conventional), ("prim", primitive)):
+        summary[f"{prefix}_n_atoms"] = len(cell_atoms)
+        summary[f"{prefix}_volume_ang3"] = cell_atoms.get_volume()
+        for key, value in lattice_parameters(cell_atoms).items():
+            summary[f"{prefix}_{key}"] = value
+
     return summary
+
 
 
 def kpoint_mesh(atoms, length_ang=30):
