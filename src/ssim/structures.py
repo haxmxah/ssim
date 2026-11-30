@@ -54,6 +54,24 @@ def spglib_cell(atoms):
         return (atoms.cell, atoms.scaled_positions, atoms.numbers)
     return (atoms.cell[:], atoms.get_scaled_positions(), atoms.numbers)
 
+def standard_cells(atoms, symprec=1e-5):
+    """
+    Return the conventional and primitive cells of `atoms` as ASE Atoms.
+
+    Uses spglib with no_idealize=True, so the relaxed lattice lengths and
+    angles are kept as they are (only the basis is changed).
+    """
+    cell = (atoms.get_cell()[:], atoms.get_scaled_positions(), atoms.get_atomic_numbers())
+    cells = []
+    for to_primitive in (False, True):
+        lattice, positions, numbers = spglib.standardize_cell(
+            cell, to_primitive=to_primitive, no_idealize=True, symprec=symprec
+        )
+        cells.append(
+            Atoms(numbers=numbers, cell=lattice, scaled_positions=positions, pbc=True)
+        )
+    conventional, primitive = cells
+    return conventional, primitive
 
 def space_group(atoms, symprec=1e-3):
     """
