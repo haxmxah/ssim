@@ -8,6 +8,8 @@ import pandas as pd
 from ase.io import read
 from ase.units import GPa
 from phonopy.interface.calculator import write_crystal_structure
+from phonopy.interface.vasp import VasprunxmlExpat, get_born_vasprunxml
+
 from pyxtal.symmetry import Group
 import spglib
 from ase import Atoms
@@ -213,3 +215,68 @@ def write_displacements(phonon, out_dir, kpoints, template_dir=None):
 
     phonon.save(out_dir / "phonopy_disp.yaml")
     return folders
+
+
+def write_born(phonon, vasprun, filename="BORN", symprec=1e-5,
+               length_tol_ang=1e-4):
+    """
+    Write the BORN file of a phonopy object from a VASP DFPT run.
+
+    The DFPT run must be done on phonon.primitive itself, as written by
+    scripts/prepare_nac.py: same lattice vectors (same Cartesian frame)
+    and the same atom order. The Born charges are tensors in Cartesian
+    coordinates, so a rotated or re-standardised primitive cell would
+    give wrong LO-TO splittings without any error. This is checked
+    before writing.
+
+    Parameters
+    ----------
+    phonon : Phonopy
+        For example phonopy.load("phonopy_disp.yaml").
+    vasprun : str or Path
+        vasprun.xml of the LEPSILON or LCALCEPS run.
+    filename : str or Path
+        Output BORN file.
+
+    Returns
+    -------
+    epsilon : np.ndarray (3, 3), electronic dielectric tensor (eps_inf)
+    borns : np.ndarray (n_independent, 3, 3), Born charges in units of e
+        of the symmetry-independent atoms of phonon.primitive
+    """
+    # Imported here so the rest of the module does not need these paths
+
+    with open(vasprun, "rb") as f:
+        parser = VasprunxmlExpat(f)
+        parser.parse()
+    dfpt_cell = parser.cell
+    primitive = phonon.primitive
+
+    if len(dfpt_cell) != len(primitive):
+        raise ValueError(
+            f"{vasprun} has {len(dfpt_cell)} atoms, the phonopy primitive "
+            f"cell has {len(primitive)}. Run DFPT on phonon.primitive."
+        )
+    if np.abs(dfpt_cell.cell - primitive.cell).max() > length_tol_ang:
+        raise ValueError(
+            f"The lattice of {vasprun} is not the phonopy primitive "
+            "lattice (different vectors or orientation). Run DFPT on "
+            "the POSCAR written by prepare_nac.py."
+        )
+    if list(dfpt_cell.symbols) != list(primitive.symbols):
+        raise ValueError(f"The atom order of {vasprun} differs from the "
+                         "phonopy primitive cell.")
+
+    # primitive_matrix=None: the DFPT cell already is the primitive cell
+    borns, epsilon, atom_indices = get_born_vasprunxml(
+        vasprun, primitive_matrix=None, symmetrize_tensors=True,
+        symprec=symprec,
+    )
+
+    lines = ["# epsilon and Z* of atoms "
+             + " ".join(str(i + 1) for i in atom_indices)]
+    lines.append(("%13.8f " * 9) % tuple(epsilon.flatten()))
+    for z in borns:
+        lines.append(("%13.8f " * 9) % tuple(z.flatten()))
+    Path(filename).write_text("\n".join(lines) + "\n")
+    return epsilon, borns
