@@ -4,6 +4,7 @@ import numpy as np
 import seekpath
 import spglib
 from ase import Atoms
+from ase.build import niggli_reduce
 from phonopy.structure.atoms import PhonopyAtoms
 
 
@@ -58,22 +59,104 @@ def spglib_cell(atoms):
 
 def standard_cells(atoms, symprec=1e-5):
     """
-    Return the conventional and primitive cells of `atoms` as ASE Atoms.
+    Return the standard conventional and primitive cells as ASE Atoms.
 
-    Uses spglib with no_idealize=True, so the relaxed lattice lengths and
-    angles are kept as they are (only the basis is changed).
+    spglib's standard (ITA) basis. The atoms are not moved or rotated:
+    only the lattice vectors change, so Cartesian positions and tensors
+    (Born charges) stay as in the input. Species keep the input order.
+
+    Sign convention: spglib may return e.g. (-a, b, -c) depending on
+    the input. We flip pairs of vectors so that the conventional cell
+    points along +x, +y, +z as much as possible. This makes the result
+    the same every time (calling it on its own output changes nothing).
     """
-    cell = (atoms.get_cell()[:], atoms.get_scaled_positions(), atoms.get_atomic_numbers())
-    cells = []
-    for to_primitive in (False, True):
-        lattice, positions, numbers = spglib.standardize_cell(
-            cell, to_primitive=to_primitive, no_idealize=True, symprec=symprec
-        )
-        cells.append(
-            Atoms(numbers=numbers, cell=lattice, scaled_positions=positions, pbc=True)
-        )
-    conventional, primitive = cells
-    return conventional, primitive
+    lattice, positions, numbers = spglib.standardize_cell(
+        spglib_cell(atoms), to_primitive=False, no_idealize=True,
+        symprec=symprec)
+    conventional = Atoms(numbers=numbers, cell=lattice,
+                         scaled_positions=positions, pbc=True)
+    lattice, positions, numbers = spglib.standardize_cell(
+        spglib_cell(atoms), to_primitive=True, no_idealize=True,
+        symprec=symprec)
+    primitive = Atoms(numbers=numbers, cell=lattice,
+                      scaled_positions=positions, pbc=True)
+
+    # Same atoms (Cartesian positions kept), only the vectors change
+    centring = primitive.cell[:] @ np.linalg.inv(conventional.cell[:])
+    lattice = np.diag(_positive_signs(conventional)) @ conventional.cell[:]
+    conventional.set_cell(lattice, scale_atoms=False)
+    primitive.set_cell(centring @ lattice, scale_atoms=False)
+    conventional.wrap(eps=1e-8)
+    primitive.wrap(eps=1e-8)
+    return _input_order(conventional, atoms), _input_order(primitive, atoms)
+
+
+def _positive_signs(conventional):
+    """
+    Signs (+1/-1) for a, b, c: the pair flip, among those that keep the
+    same lengths and angles (an equally standard cell), that gives the
+    largest a_x + b_y + c_z.
+    """
+    lattice = conventional.cell[:]
+    best, best_score = [1, 1, 1], -np.inf
+    for signs in ([1, 1, 1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1]):
+        flipped = np.diag(signs) @ lattice
+        same_shape = np.allclose(Atoms(cell=flipped).cell.cellpar(),
+                                 conventional.cell.cellpar())
+        score = np.trace(flipped)
+        if same_shape and score > best_score + 1e-8:
+            best, best_score = signs, score
+    return best
+
+
+def _input_order(cell, atoms):
+    """Sort the atoms of cell so the species follow the input order."""
+    species = list(dict.fromkeys(atoms.get_chemical_symbols()))
+    symbols = cell.get_chemical_symbols()
+    order = sorted(range(len(cell)), key=lambda i: species.index(symbols[i]))
+    return cell[order]
+
+
+def primitive_cell(atoms, mode="standard", symprec=1e-5):
+    """
+    Return the primitive cell of atoms, in one of three conventions.
+
+    mode="standard" (default): standard_cells. Atoms not moved, same
+        Cartesian frame as the input. Use this for new calculations.
+    mode="vaspkit": Setyawan-Curtarolo cell (pymatgen), as VASPKIT 303.
+        Rotated to a standard orientation and positions symmetrised.
+    mode="niggli": spglib primitive cell, Niggli-reduced (most compact).
+        Positions symmetrised.
+
+    vaspkit and niggli are kept to rebuild calculations made with them.
+    For Cmcm and Cmc2_1, standard and vaspkit give the same lattice
+    vectors when the input is in the usual orientation.
+    """
+    if mode == "standard":
+        return standard_cells(atoms, symprec)[1]
+
+    if mode == "vaspkit":
+        # Heavy imports, only needed here
+        from pymatgen.io.ase import AseAtomsAdaptor
+        from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+        
+        structure = AseAtomsAdaptor.get_structure(atoms)
+        analyzer = SpacegroupAnalyzer(structure, symprec=symprec,
+                                      angle_tolerance=5.0)
+        primitive = AseAtomsAdaptor.get_atoms(
+            analyzer.get_primitive_standard_structure(
+                international_monoclinic=False))
+    elif mode == "niggli":
+        lattice, positions, numbers = spglib.find_primitive(
+            spglib_cell(atoms), symprec=symprec, angle_tolerance=5.0)
+        primitive = Atoms(numbers=numbers, cell=lattice,
+                          scaled_positions=positions, pbc=True)
+        niggli_reduce(primitive)
+    else:
+        raise ValueError(f"unknown mode {mode!r}: use 'standard', "
+                         "'vaspkit' or 'niggli'")
+    return _input_order(primitive, atoms)
+
 
 def space_group(atoms, symprec=1e-3):
     """
