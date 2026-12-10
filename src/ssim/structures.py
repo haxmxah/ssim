@@ -28,6 +28,7 @@ def from_phonopy_to_ase(cell: PhonopyAtoms) -> Atoms:
     """Convert a PhonopyAtoms object to a periodic ASE Atoms object."""
     return Atoms(
         symbols=cell.symbols,
+        masses=cell.masses,  
         cell=cell.cell,
         scaled_positions=cell.scaled_positions,
         pbc=True,
@@ -38,6 +39,7 @@ def from_ase_to_phonopy(atoms: Atoms) -> PhonopyAtoms:
     """Convert an ASE Atoms object to a PhonopyAtoms object."""
     return PhonopyAtoms(
         symbols=atoms.get_chemical_symbols(),
+        masses=atoms.get_masses(),  
         cell=atoms.cell[:],
         scaled_positions=atoms.get_scaled_positions(),
     )

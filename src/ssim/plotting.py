@@ -254,15 +254,17 @@ def plot_relaxation(df):
     return fig, axes
 
 
-def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
+def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None,
+                      xlabel=None):
     """
-    One panel per mode: energy along the mode amplitude Q, its minimum,
+    One panel per distortion: energy along the input amplitude, its minimum,
     and (optionally) the energy after relaxation.
 
     Parameters
     ----------
     df_scan : pd.DataFrame
-        Columns tag, label, bands, amplitude, dE_meV_atom.
+        Columns tag, label, amplitude, dE_meV_atom, and either bands
+        (legacy) or mode_index and direction_index (symmetry-adapted).
     df_relax : pd.DataFrame, optional
         Columns tag, space_group, dE_relaxed_meV_atom (NaN when the mode
         has no well).
@@ -274,6 +276,8 @@ def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
     fig, axes
     """
     tags = list(df_scan["tag"].unique())
+    if not tags:
+        raise ValueError("No energy scans to plot")
     nrows = math.ceil(len(tags) / ncols)
     fig, axes = plt.subplots(
         nrows, ncols,
@@ -282,7 +286,7 @@ def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
         sharey=True,
         squeeze=False,
     )
-    relaxed = {} if df_relax is None else df_relax.set_index("tag")
+    relaxed = None if df_relax is None else df_relax.set_index("tag")
 
     for i, (ax, tag) in enumerate(zip(axes.flat, tags)):
         data = df_scan[df_scan["tag"] == tag].sort_values("amplitude")
@@ -294,7 +298,7 @@ def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
         ax.axhline(0, color="0.45", lw=0.7, ls=":")
 
         result = "no well"
-        if tag in relaxed.index:
+        if relaxed is not None and tag in relaxed.index:
             row = relaxed.loc[tag]
             if row["dE_relaxed_meV_atom"] == row["dE_relaxed_meV_atom"]:
                 de = row["dE_relaxed_meV_atom"]
@@ -306,9 +310,16 @@ def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
                             ha="right", va="bottom", fontsize=7, color="C2",
                             annotation_clip=True, clip_on=True)
 
-        mode = f"{format_label(data['label'].iloc[0])} {data['bands'].iloc[0]}"
+        label = format_label(data["label"].iloc[0])
+        if "mode_index" in data:
+            m = data["mode_index"].iloc[0]
+            d = data["direction_index"].iloc[0]
+            mode = f"{label} m{m} d{d}"
+        else:
+            mode = f"{label} {data['bands'].iloc[0]}"
+        panel = string.ascii_lowercase[i] if i < 26 else str(i + 1)
         ax.set_title(
-            f"({string.ascii_lowercase[i]}) {mode} $\\rightarrow$ {result}",
+            f"({panel}) {mode} $\\rightarrow$ {result}",
             fontsize=8.5,
         )
         if ylim is not None:
@@ -317,7 +328,10 @@ def plot_energy_scans(df_scan, df_relax=None, ncols=4, ylim=None):
     for ax in axes.flat[len(tags):]:
         ax.axis("off")
 
-    fig.supxlabel(r"Mode amplitude $Q$ (phonopy units)", fontsize=10)
+    if xlabel is None:
+        xlabel = (r"Signed maximum displacement ($\AA$)"
+                  if "mode_index" in df_scan else r"Phonopy input amplitude")
+    fig.supxlabel(xlabel, fontsize=10)
     fig.supylabel(r"$\Delta E$ (meV/atom)", fontsize=10)
     handles = [
         Line2D([], [], color="C0", lw=1.3, label="Single point energy"),

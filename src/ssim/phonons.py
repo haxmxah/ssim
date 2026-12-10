@@ -211,42 +211,53 @@ def min_supercell(q, max_n=12, tol=1e-4):
 
 def qpoint_commensurability(seekpath_result, supercell, max_n=12, tol=1e-4):
     """
-    Check which high-symmetry q-points a diagonal supercell samples exactly.
+    Check which high-symmetry q-points a supercell samples exactly.
 
-    A q-point fits in a supercell N_i along each direction when q_i * N_i
-    is an integer. Points that do not fit are only interpolated from the
-    force constants.
-
-    The q-points must be in the reciprocal basis of the cell that the
-    supercell multiplies (use primitive_matrix=None, or check that the
-    primitive and unit cell are the same).
-
-    Parameters
-    ----------
-    seekpath_result : dict
-        Output of get_seekpath().
-    supercell : list of 3 ints
+    supercell : (3,) diagonal dimensions or (3, 3) integer matrix S
+        Row-vector convention: cell_super = S @ cell_primitive.
+        The q-points must use the reciprocal basis of cell_primitive.
     max_n : int
-        Largest multiple tried when looking for the minimal supercell.
+        Maximum dimension of the diagonal modulation supercell.
     tol : float
-        Tolerance for q_i * n being an integer.
+        Absolute tolerance in reduced reciprocal coordinates.
 
-    Returns
-    -------
-    pd.DataFrame with columns label, q, min_supercell, exact.
+    Returns a DataFrame: label, q, min_supercell, exact.
+    Exact q-points are snapped to the commensurate grid; q is not rounded.
     """
-    supercell = np.array(supercell)
+    supercell = np.asarray(supercell)
+    if supercell.shape == (3,):
+        supercell = np.diag(supercell)
+    if (supercell.shape != (3, 3)
+            or not np.allclose(supercell, np.rint(supercell), atol=tol, rtol=0)):
+        raise ValueError("Expected integer supercell dimensions or matrix")
+    supercell = np.rint(supercell).astype(int)
+    if abs(np.linalg.det(supercell)) < 0.5:
+        raise ValueError("Singular supercell matrix")
+
     rows = []
     for label, q in seekpath_result["point_coords"].items():
-        q = np.array(q)
-        exact = np.allclose(q * supercell, np.rint(q * supercell), atol=tol)
+        q = np.asarray(q, dtype=float)
+        sq = supercell @ q
+        exact = bool(np.allclose(sq, np.rint(sq), atol=tol, rtol=0))
+        if exact:
+            q = np.linalg.solve(supercell, np.rint(sq))
         rows.append({
             "label": label,
-            "q": q.round(4),
+            "q": q,
             "min_supercell": min_supercell(q, max_n=max_n, tol=tol),
             "exact": exact,
         })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["label", "q", "min_supercell", "exact"])
+
+
+def supercell_in_primitive_basis(phonon, tol=1e-6):
+    """Integer row matrix S with supercell.cell = S @ primitive.cell."""
+    primitive = np.asarray(phonon.primitive.cell)
+    supercell = np.asarray(phonon.supercell.cell)
+    matrix = np.linalg.solve(primitive.T, supercell.T).T
+    if not np.allclose(matrix, np.rint(matrix), atol=tol, rtol=0):
+        raise ValueError("Supercell is not an integer multiple of primitive cell")
+    return np.rint(matrix).astype(int)
 
 
 def run_bands(phonon, path=None, npoints=101, with_eigenvectors=False):

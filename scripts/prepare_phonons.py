@@ -44,6 +44,9 @@ from ase.build import niggli_reduce
 from ase.io import read, write
 
 from ssim import phonons, structures, vasp_io
+from pymatgen.io.ase import AseAtomsAdaptor
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
+
 
 
 def parse_args():
@@ -187,25 +190,44 @@ def short_image_warning(atoms, supercell, min_distance_ang=10.0):
             f"(< {min_distance_ang:.0f} Å)")
 
 
-def primitive_cell(atoms, symprec):
+def primitive_cell(atoms, symprec, mode='vaspkit', angle_tolerance=5.0):
     """
-    Return the primitive cell of atoms, Niggli-reduced.
+    Return the primitive cell of atoms.
+
+    mode='vaspkit': Setyawan-Curtarolo standard primitive cell, as written
+        by VASPKIT 303 (PRIMCELL.vasp). Use it when the cell must match a
+        VASPKIT k-path.
+    mode='niggli_reduced': spglib primitive cell, Niggli-reduced. It is the
+        most compact cell, so a diagonal supercell of it does not waste
+        atoms along skewed directions.
 
     The species keep the order of the input, so the same POTCAR works.
     """
-    cell = structures.spglib_cell(atoms)
-    lattice, positions, numbers = spglib.find_primitive(cell,
-                                                        symprec=symprec)
-    primitive = Atoms(numbers=numbers, cell=lattice,
-                      scaled_positions=positions, pbc=True)
-    # Niggli reduction gives the most compact cell, so that a diagonal
-    # supercell of it does not waste atoms along skewed directions
-    niggli_reduce(primitive)
+    if mode == 'vaspkit':
+        structure = AseAtomsAdaptor.get_structure(atoms)
+        analyzer = SpacegroupAnalyzer(structure, symprec=symprec,
+                                      angle_tolerance=angle_tolerance)
+        standard = analyzer.get_primitive_standard_structure(
+            international_monoclinic=False)
+        primitive = AseAtomsAdaptor.get_atoms(standard)
+
+    elif mode == 'niggli_reduced':
+        cell = structures.spglib_cell(atoms)
+        lattice, positions, numbers = spglib.find_primitive(
+            cell, symprec=symprec, angle_tolerance=angle_tolerance)
+        primitive = Atoms(numbers=numbers, cell=lattice,
+                          scaled_positions=positions, pbc=True)
+        niggli_reduce(primitive)
+
+    else:
+        raise ValueError(f"unknown mode {mode!r}; "
+                         "use 'vaspkit' or 'niggli_reduced'")
 
     species = list(dict.fromkeys(atoms.get_chemical_symbols()))
     symbols = primitive.get_chemical_symbols()
     order = sorted(range(len(primitive)),
                    key=lambda i: species.index(symbols[i]))
+    
     return primitive[order]
 
 
@@ -421,7 +443,7 @@ def main():
     setups = []
     for factor in scale_factors(args.scale, args.scale_axes):
         supercell = [int(n * f) for n, f in zip(base, factor)]
-        out_dir = args.out_dir / "vasp_{}x{}x{}".format(*supercell)
+        out_dir = args.out_dir / "phonons_{}x{}x{}".format(*supercell)
         phonon = phonons.build(
             unitcell, supercell, primitive_matrix=args.primitive_matrix,
             distance=args.distance,
