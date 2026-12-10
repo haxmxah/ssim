@@ -10,8 +10,17 @@ Example:
         --out-dir to_run/phonons/cmcm_optB86b-vdW \
         --template-dir templates/vasp_phonons --scale 2
 
-The input is first reduced to its primitive cell (Niggli-reduced, so
-that it is as compact as possible); --keep-cell skips this. The
+The input is first reduced to a primitive cell, chosen with --cell
+(structures.primitive_cell):
+  standard (default)  the convention used across ssim. Phonopy uses it
+                      as is (primitive matrix P), so POSCAR_unitcell,
+                      phonon.primitive and the NAC cell of prepare_nac.py
+                      are one cell.
+  vaspkit, niggli     the conventions of earlier runs, with primitive
+                      matrix --primitive-matrix (auto) as they were run.
+                      Use them only to add supercells to a phase that was
+                      already run that way.
+--keep-cell skips the reduction and uses --primitive-matrix. The
 supercell is chosen automatically so that the three sides grow up
 to the longest side of the unit cell, rounding down (see
 choose_supercell). Use --target-length to ask for a given size, or
@@ -39,13 +48,9 @@ from pathlib import Path
 import numpy as np
 import phonopy
 import spglib
-from ase import Atoms
-from ase.build import niggli_reduce
 from ase.io import read, write
 
 from ssim import phonons, structures, vasp_io
-from pymatgen.io.ase import AseAtomsAdaptor
-from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
 
 
@@ -64,10 +69,15 @@ def parse_args():
                       help="Grow every side up to about L Å, rounding "
                            "down (default: longest side of the unit "
                            "cell)")
+    parser.add_argument("--cell", default="standard",
+                        choices=["standard", "vaspkit", "niggli"],
+                        help="Primitive cell to build the supercells on "
+                             "(structures.primitive_cell): standard "
+                             "(default), or vaspkit / niggli to match "
+                             "older runs")
     parser.add_argument("--keep-cell", action="store_true",
                         help="Build the supercell on the cell as read, "
-                             "instead of on its Niggli-reduced "
-                             "primitive cell")
+                             "instead of on its primitive cell")
     parser.add_argument("--use-lengths", action="store_true",
                         help="Measure the sides with |a_i| instead of the "
                              "interplanar spacings d_i")
@@ -107,8 +117,10 @@ def parse_args():
                              "calculations, slightly less accurate)")
     parser.add_argument("--primitive-matrix", default="auto",
                         choices=["auto", "P"],
-                        help="Phonopy primitive matrix: auto, or P to use "
-                             "the input cell as is (default auto)")
+                        help="Phonopy primitive matrix, only used with "
+                             "--keep-cell or --cell vaspkit/niggli: auto, "
+                             "or P to "
+                             "use the cell as is (default auto)")
     parser.add_argument("--template-dir", type=Path, default=None,
                         help="Folder with INCAR, POTCAR, job script... "
                              "copied into every disp-XXX")
@@ -188,47 +200,6 @@ def short_image_warning(atoms, supercell, min_distance_ang=10.0):
         return ""
     return (f"WARNING: shortest image distance d_i = {shortest:.1f} Å "
             f"(< {min_distance_ang:.0f} Å)")
-
-
-def primitive_cell(atoms, symprec, mode='vaspkit', angle_tolerance=5.0):
-    """
-    Return the primitive cell of atoms.
-
-    mode='vaspkit': Setyawan-Curtarolo standard primitive cell, as written
-        by VASPKIT 303 (PRIMCELL.vasp). Use it when the cell must match a
-        VASPKIT k-path.
-    mode='niggli_reduced': spglib primitive cell, Niggli-reduced. It is the
-        most compact cell, so a diagonal supercell of it does not waste
-        atoms along skewed directions.
-
-    The species keep the order of the input, so the same POTCAR works.
-    """
-    if mode == 'vaspkit':
-        structure = AseAtomsAdaptor.get_structure(atoms)
-        analyzer = SpacegroupAnalyzer(structure, symprec=symprec,
-                                      angle_tolerance=angle_tolerance)
-        standard = analyzer.get_primitive_standard_structure(
-            international_monoclinic=False)
-        primitive = AseAtomsAdaptor.get_atoms(standard)
-
-    elif mode == 'niggli_reduced':
-        cell = structures.spglib_cell(atoms)
-        lattice, positions, numbers = spglib.find_primitive(
-            cell, symprec=symprec, angle_tolerance=angle_tolerance)
-        primitive = Atoms(numbers=numbers, cell=lattice,
-                          scaled_positions=positions, pbc=True)
-        niggli_reduce(primitive)
-
-    else:
-        raise ValueError(f"unknown mode {mode!r}; "
-                         "use 'vaspkit' or 'niggli_reduced'")
-
-    species = list(dict.fromkeys(atoms.get_chemical_symbols()))
-    symbols = primitive.get_chemical_symbols()
-    order = sorted(range(len(primitive)),
-                   key=lambda i: species.index(symbols[i]))
-    
-    return primitive[order]
 
 
 def scale_factors(scale, scale_axes):
@@ -411,8 +382,14 @@ def main():
     cell_note = "none, used as read"
     if not args.keep_cell:
         n_read = len(unitcell)
-        unitcell = primitive_cell(unitcell, args.symprec)
-        cell_note = (f"reduced to the Niggli primitive cell "
+        unitcell = structures.primitive_cell(unitcell, args.cell,
+                                             args.symprec)
+        if args.cell == "standard":
+            # Already primitive: phonopy must not pick another basis
+            # ("auto" can return a rotated or permuted one)
+            args.primitive_matrix = "P"
+        
+        cell_note = (f"reduced to the {args.cell} primitive cell "
                      f"({n_read} -> {len(unitcell)} atoms)")
         if args.kpoints_relax is not None:
             sys.exit("--kpoints-relax refers to the cell as read, which "
