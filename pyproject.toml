@@ -19,6 +19,13 @@ dependencies = [
 
 [project.optional-dependencies]
 mace = ["mace-torch"]
+# spgrep-modulation 0.3 imports phonopy.phonon.degeneracy.get_eigenvectors,
+# removed in phonopy 3.5. phonopy 3.4 needs symfc < 1.7 to load YAML files.
+distortions = [
+    "spgrep-modulation>=0.3.0,<0.4",
+    "phonopy<3.5",
+    "symfc<1.7",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
