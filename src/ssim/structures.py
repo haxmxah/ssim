@@ -7,6 +7,11 @@ from ase import Atoms
 from ase.build import niggli_reduce
 from phonopy.structure.atoms import PhonopyAtoms
 
+from ase_ga.ofp_comparator import OFPComparator
+from itertools import combinations
+
+import pandas as pd
+from ase import Atoms
 
 GREEK = {
     "GAMMA": r"\Gamma",
@@ -286,3 +291,58 @@ def format_label(label):
     if sub:
         return rf"${name}_{{{sub}}}$"
     return rf"${name}$"
+
+def oganov_distance(a: Atoms, b: Atoms, comparator: OFPComparator):
+    """Oganov fingerprint cosine distance; works for cells with different numbers of atoms."""
+    fp_a, typedic_a = comparator._take_fingerprints(a)
+    fp_b, _ = comparator._take_fingerprints(b)
+    # Weights depend only on stoichiometry, which is the same for all phases
+    return fp_a, fp_b, comparator._cosine_distance(fp_a, fp_b, typedic_a)
+
+def compute_oganov_distance_matrix(
+        structures: dict[str, Atoms],
+        comparator: OFPComparator | None = None,
+        return_fingerprints: bool = False,
+    ):
+    """Compute pairwise Oganov distances for structures of equal stoichiometry."""
+
+    if comparator is None:
+        comparator = OFPComparator()
+
+    names = list(structures)
+
+    fingerprints = {
+        name: comparator._take_fingerprints(atoms)
+        for name, atoms in structures.items()
+    }
+
+    matrix = pd.DataFrame(0.0, index=names, columns=names)
+
+    for name1, name2 in combinations(names, 2):
+        fp1, typedic1 = fingerprints[name1]
+        fp2, _ = fingerprints[name2]
+
+        distance = comparator._cosine_distance(fp1, fp2, typedic1)
+
+        matrix.loc[name1, name2] = distance
+        matrix.loc[name2, name1] = distance
+
+    if return_fingerprints:
+        return matrix, fingerprints
+
+    return matrix
+
+def compute_energy_distance_matrix(
+        energies: pd.Series,
+    ) -> pd.DataFrame:
+    """Compute absolute pairwise energy differences in meV."""
+
+    values = energies.to_numpy()
+
+    matrix = 1000 * np.abs(values[:, None] - values[None, :])
+
+    return pd.DataFrame(
+        matrix,
+        index=energies.index,
+        columns=energies.index,
+    )
