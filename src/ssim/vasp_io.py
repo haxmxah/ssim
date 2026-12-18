@@ -8,7 +8,6 @@ import pandas as pd
 from ase.io import read
 from ase.units import GPa
 from phonopy.interface.calculator import write_crystal_structure
-from phonopy.interface.vasp import VasprunxmlExpat, get_born_vasprunxml
 
 from pyxtal.symmetry import Group
 import spglib
@@ -60,40 +59,72 @@ def read_relaxation(filename):
         })
     return pd.DataFrame(rows)
 
-def read_final(filename, symprec=1e-3):
+def read_final(path, symprec=1e-3):
     """
-    Summarise the last ionic step of a VASP run (OUTCAR or vasprun.xml).
+    Summarise a VASP run.
 
-    Returns
-    -------
-    dict with the formula, number of formula units, energy (eV, per atom
-    and per formula unit), max force (eV/Å) and the atom it acts on,
-    pressure and max stress component (GPa), lattice parameters,
-    initial/final space groups and centrosymmetry, number of ionic steps,
-    and whether the relaxation converged.
+    path can be:
+    - a run folder: energies, forces, stress, number of ionic steps and
+      convergence come from OUTCAR (or vasprun.xml if there is no
+      OUTCAR); symmetry and lattice parameters come from POSCAR
+      (initial) and CONTCAR (final), which keep full precision. If
+      POSCAR or CONTCAR are missing, empty or have other species, the
+      first/last frame of the output file is used instead.
+    - an output file (OUTCAR, vasprun.xml, OUTCAR_10, ...): everything
+      comes from that file. Files next to it are not used, since they
+      may belong to other runs.
+
+    OUTCAR positions are rounded to 1e-5 Å, too coarse for a tight
+    symprec (use >= 1e-4, ideally 1e-3). initial_structure_source and
+    final_structure_source say where each structure came from.
+
+    Note: if the run stopped at NSW without converging, CONTCAR may hold
+    the next predicted positions, not exactly the last OUTCAR frame.
 
     relaxation_converged is read from the OUTCAR line "reached required
     accuracy". It is None for vasprun.xml files, and also False for
     static (NSW = 0) runs, where that line is never written.
+
+    Returns
+    -------
+    dict with the run name, formula, number of formula units, energy
+    (eV, total, per atom and per formula unit), max force (eV/Å) and the
+    atom it acts on, pressure and max stress component (GPa), lattice
+    parameters, initial/final space groups and centrosymmetry, structure
+    sources, number of ionic steps, whether the relaxation converged,
+    and the conventional and primitive standard cells.
     """
-    filename = Path(filename)
-    frames = read(filename, index=":")
-    initial_atoms = frames[0]
-    atoms = frames[-1]
+    path = Path(path)
+    run_dir = path if path.is_dir() else path.parent
+    output = _output_file(path)
+
+    frames = read(output, index=":")
+    atoms = frames[-1]  # energy, forces and stress of the last step
     n_fu = n_formula_units(atoms)
+
+    if path.is_dir():
+        initial_struct, initial_source = _structure_or_frame(
+            run_dir / "POSCAR", frames[0], f"{output.name} first frame")
+        final_struct, final_source = _structure_or_frame(
+            run_dir / "CONTCAR", atoms, f"{output.name} last frame")
+    else:
+        # A single output file: its neighbours may belong to other runs
+        initial_struct, initial_source = frames[0], f"{output.name} first frame"
+        final_struct, final_source = atoms, f"{output.name} last frame"
 
     energy = atoms.get_potential_energy()
     force_norms = np.linalg.norm(atoms.get_forces(), axis=1)
     stress_gpa = -atoms.get_stress() / GPa
 
-    init_symbol, init_number = space_group(initial_atoms, symprec=symprec)
-    final_symbol, final_number = space_group(atoms, symprec=symprec)
+    init_symbol, init_number = space_group(initial_struct, symprec=symprec)
+    final_symbol, final_number = space_group(final_struct, symprec=symprec)
 
     converged = None
-    if "OUTCAR" in filename.name:
-        converged = "reached required accuracy" in filename.read_text()
+    if "OUTCAR" in output.name:
+        converged = "reached required accuracy" in output.read_text()
 
     summary = {
+        "name": path.name,
         "formula": atoms.get_chemical_formula(empirical=True),
         "n_atoms": len(atoms),
         "n_formula_units": n_fu,
@@ -104,17 +135,19 @@ def read_final(filename, symprec=1e-3):
         "max_force_atom": int(force_norms.argmax()),
         "pressure_GPa": stress_gpa[:3].mean(),
         "max_stress_GPa": np.abs(stress_gpa).max(),
-        "volume_per_fu_ang3": atoms.get_volume() / n_fu,
+        "volume_per_fu_ang3": final_struct.get_volume() / n_fu,
         "initial_space_group": f"{init_symbol} ({init_number})",
         "is_initial_centrosymmetric": bool(Group(init_number).inversion),
         "final_space_group": f"{final_symbol} ({final_number})",
         "is_final_centrosymmetric": bool(Group(final_number).inversion),
+        "initial_structure_source": initial_source,
+        "final_structure_source": final_source,
         "n_ionic_steps": len(frames),
         "relaxation_converged": converged,
     }
-    summary.update(lattice_parameters(atoms))
+    summary.update(lattice_parameters(final_struct))
 
-    conventional, primitive = standard_cells(atoms, symprec=symprec)
+    conventional, primitive = standard_cells(final_struct, symprec=symprec)
     for prefix, cell_atoms in (("conv", conventional), ("prim", primitive)):
         summary[f"{prefix}_n_atoms"] = len(cell_atoms)
         summary[f"{prefix}_volume_ang3"] = cell_atoms.get_volume()
@@ -124,6 +157,32 @@ def read_final(filename, symprec=1e-3):
     return summary
 
 
+def _output_file(path):
+    """
+    Return the VASP output file to read: path itself if it is a file,
+    otherwise OUTCAR or vasprun.xml inside the folder path.
+    """
+    if path.is_file():
+        return path
+    for name in ("OUTCAR", "vasprun.xml"):
+        if (path / name).exists():
+            return path / name
+    raise FileNotFoundError(f"No OUTCAR or vasprun.xml in {path}")
+
+
+def _structure_or_frame(structure_file, frame, frame_label):
+    """
+    Read structure_file (POSCAR/CONTCAR) if it exists, is not empty and
+    has the same species, in the same order, as frame. Otherwise return
+    frame.
+
+    Returns (atoms, source), source being the file name or frame_label.
+    """
+    if structure_file.exists() and structure_file.stat().st_size > 0:
+        structure = read(structure_file, format="vasp")
+        if structure.get_chemical_symbols() == frame.get_chemical_symbols():
+            return structure, structure_file.name
+    return frame, frame_label
 
 def kpoint_mesh(atoms, length_ang=30):
     """
@@ -167,6 +226,44 @@ def supercell_kpoints(kpoints_relaxation, supercell):
     kpoints = np.rint(np.array(kpoints_relaxation) / np.array(supercell))
     return np.maximum(1, kpoints).astype(int)
 
+def potcar_species(potcar):
+    """
+    Return the element of each block of a POTCAR, in order.
+
+    The POTCAR must list the species in the same order as the POSCAR,
+    and VASP does not check it.
+    """
+    species = []
+    for line in Path(potcar).read_text().splitlines():
+        # e.g. "   TITEL  = PAW_PBE Sn_d 06Sep2000"
+        if "TITEL" in line:
+            species.append(line.split()[3].split("_")[0])
+    return species
+
+
+def incar_statements(incar_text, drop_tags=()):
+    """
+    Return the "TAG = value" statements of an INCAR, without comments.
+
+    Statements whose tag is in drop_tags (upper case) are left out, so
+    that new values can be appended without repeating a tag (VASP would
+    silently keep only one of them). Tags separated by ';' on one line
+    are handled one by one.
+
+    Returns
+    -------
+    list of str, e.g. ["ENCUT = 600", "GGA = BO"]
+    """
+    kept = []
+    for line in incar_text.splitlines():
+        content = line.split("#")[0].split("!")[0]
+        for statement in content.split(";"):
+            if "=" not in statement:
+                continue
+            tag = statement.split("=")[0].strip().upper()
+            if tag not in drop_tags:
+                kept.append(statement.strip())
+    return kept
 
 def write_displacements(phonon, out_dir, kpoints, template_dir=None):
     """
@@ -245,6 +342,7 @@ def write_born(phonon, vasprun, filename="BORN", symprec=1e-5,
         of the symmetry-independent atoms of phonon.primitive
     """
     # Imported here so the rest of the module does not need these paths
+    from phonopy.interface.vasp import VasprunxmlExpat, get_born_vasprunxml
 
     with open(vasprun, "rb") as f:
         parser = VasprunxmlExpat(f)
