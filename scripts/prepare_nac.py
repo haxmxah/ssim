@@ -15,8 +15,16 @@ Example:
         --incar templates/vasp_phonons/INCAR \
         --template-dir templates/vasp_nac --kpoints-length 40
 
-After the run, make the BORN file with the same phonopy object:
-    phonon = phonopy.load(".../phonopy_disp.yaml")
+By default the primitive cell is the one stored in phonopy_disp.yaml.
+--primitive-matrix P uses the unit cell of the phonon run instead
+(POSCAR_unitcell), e.g. for runs made with --cell niggli and phonopy's
+"auto" matrix that are post-processed with primitive_matrix="P".
+
+After the run, make the BORN file with the phonopy object loaded with
+the SAME primitive matrix (write_born stops if the cells differ):
+    phonon = phonopy.load(".../phonopy_disp.yaml")          # default
+    phonon = phonopy.load(".../phonopy_disp.yaml",
+                          primitive_matrix="P")             # with P
     vasp_io.write_born(phonon, ".../nac/vasprun.xml", ".../BORN")
     phonons.set_nac(phonon, ".../BORN")
 
@@ -72,6 +80,12 @@ def parse_args():
                         help="INCAR of the phonon run. Its functional, "
                              "ENCUT, vdW... are kept; the DFPT tags are "
                              "set on top")
+    parser.add_argument("--primitive-matrix", choices=["stored", "P"],
+                        default="stored",
+                        help="Primitive cell for the DFPT run: the one "
+                             "stored in phonopy_disp.yaml (default), or P "
+                             "for the unit cell of the phonon run. Load "
+                             "phonopy with the same choice afterwards")
     parser.add_argument("--method", choices=["lepsilon", "lcalceps"],
                         default="lepsilon",
                         help="LEPSILON (DFPT, default) or LCALCEPS "
@@ -162,6 +176,8 @@ def info_text(args, phonon, primitive, kpoints):
         f"N_i * d_i (Å):    "
         + ", ".join(f"{v:.1f}" for v in k_length),
         "",
+        f"Primitive cell:   {args.primitive_matrix} "
+        "(load phonopy with the same choice)",
         "Next: vasp_io.write_born(phonon, 'vasprun.xml', 'BORN')",
         "",
     ]
@@ -170,7 +186,10 @@ def info_text(args, phonon, primitive, kpoints):
 
 def main():
     args = parse_args()
+    # None keeps the matrix stored in the yaml
+    matrix = "P" if args.primitive_matrix == "P" else None
     phonon = phonopy.load(args.phonon_dir / "phonopy_disp.yaml",
+                          primitive_matrix=matrix,
                           produce_fc=False)
     primitive = structures.from_phonopy_to_ase(phonon.primitive)
     out_dir = args.out_dir or args.phonon_dir / "nac"
