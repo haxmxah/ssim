@@ -13,6 +13,12 @@ from matplotlib.ticker import MaxNLocator
 from ssim.structures import format_label
 from ssim.style import SPECIES_COLORS
 
+import pandas as pd
+import seaborn as sns
+import numpy as np
+
+from ase.data import chemical_symbols
+from ase_ga.ofp_comparator import OFPComparator
 
 BAND_COLORS = ["#487611", "#FF1500", "#0073FF", "#3A2D2D"]
 BAND_LINESTYLES = ["-", (0, (4, 2)), ":", "-."]
@@ -73,7 +79,7 @@ def plot_bands(phonons, labels, ax=None, show_min=True, legend=True):
 
     # One tick per segment boundary; at a jump the end of one segment and
     # the start of the next share the same x
-    ticks = [reference[0][0]] + [d[-1] for d in reference]
+    ticks = _path_ticks(reference)
     tick_labels = _flatten_labels(labels)
     if len(ticks) != len(tick_labels):
         raise ValueError(
@@ -359,14 +365,111 @@ def _flatten_labels(labels):
     """
     Turn nested path labels into one tick label per boundary.
 
-    [[GAMMA, X, U], [K, GAMMA]] -> [Γ, X, U|K, Γ]
+    Works with branches or with seekpath segment pairs:
+    [[GAMMA, X, U], [K, GAMMA]]   -> [Γ, X, U|K, Γ]
+    [[GAMMA, X], [X, U], [K, GAMMA]] -> [Γ, X, U|K, Γ]
     """
+    if isinstance(labels, str) or isinstance(labels[0], str):
+        labels = [labels]  # one flat branch
+
     tick_labels = []
+    previous = None  # raw label at the end of the last branch
     for branch in labels:
-        branch = [format_label(label) for label in branch]
-        if tick_labels:
-            tick_labels[-1] = f"{tick_labels[-1]}|{branch[0]}"
-            tick_labels.extend(branch[1:])
+        formatted = [format_label(label) for label in branch]
+        if not tick_labels:
+            tick_labels.extend(formatted)
+        elif branch[0] == previous:
+            # Continuous path: the shared point already has its tick
+            tick_labels.extend(formatted[1:])
         else:
-            tick_labels.extend(branch)
+            # Discontinuity: both points share one x
+            tick_labels[-1] = f"{tick_labels[-1]}|{formatted[0]}"
+            tick_labels.extend(formatted[1:])
+        previous = branch[-1]
     return tick_labels
+
+def _path_ticks(reference):
+    """Tick positions: the start of each segment and the end of the last.
+
+    At a discontinuity phonopy starts the next segment at the same
+    distance where the previous one ended, so that x appears only once.
+    """
+    return [d[0] for d in reference] + [reference[-1][-1]]
+
+
+def plot_distance_matrix(
+    matrix: pd.DataFrame,
+    ax=None,
+    title: str = "",
+    label: str = "",
+    fmt: str = ".4f",
+    cmap: str = "viridis",
+):
+    """Plot a pairwise distance matrix."""
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8, 6))
+
+    sns.heatmap(
+        matrix,
+        annot=True,
+        fmt=fmt,
+        cmap=cmap,
+        square=True,
+        ax=ax,
+        cbar_kws={"label": label},
+    )
+
+    ax.set_title(title)
+
+    return ax
+
+def plot_fp_overlay(
+    fp_a,
+    fp_b,
+    comparator: OFPComparator,
+    label_a: str = "A",
+    label_b: str = "B",
+    ncols: int = 4,
+    title: str | None = None,
+):
+    """Overlay Oganov fingerprints, one panel per species pair."""
+
+    keys = sorted(fp_a.keys())
+    nrows = int(np.ceil(len(keys) / ncols))
+
+    fig, axes = plt.subplots(
+        nrows,
+        ncols,
+        figsize=(3 * ncols, 2.2 * nrows),
+        sharex=True,
+        squeeze=False,
+        constrained_layout=True,
+    )
+
+    for i, (ax, key) in enumerate(zip(axes.flat, keys)):
+
+        r = (np.arange(len(fp_a[key])) + 1) * comparator.binwidth
+
+        ax.plot(r, fp_a[key], label=label_a)
+        ax.plot(r, fp_b[key], "--", label=label_b)
+        ax.axhline(0, color="grey", lw=0.3)
+
+        symbol_a, symbol_b = map(chemical_symbols.__getitem__, key)
+        ax.set_title(f"{symbol_a}–{symbol_b}")
+
+        if i % ncols == 0:
+            ax.set_ylabel(r"$F_{AB}(r)$")
+
+        if i + ncols >= len(keys):
+            ax.set_xlabel(r"$r$ (Å)")
+
+    for ax in axes.flat[len(keys):]:
+        ax.axis("off")
+
+    axes.flat[0].legend(fontsize=8)
+
+    if title is not None:
+        fig.suptitle(title)
+
+    return fig
