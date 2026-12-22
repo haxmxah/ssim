@@ -122,11 +122,11 @@ def parse_args():
     parser.add_argument("--potim", type=float, default=None,
                         help="Step size, needed for IBRION 1 and 3 "
                              "(default: VASP's 0.5)")
-    parser.add_argument("--nsw", type=int, default=100,
-                        help="Maximum ionic steps (default 100)")
-    parser.add_argument("--ediff", type=float, default=1e-7,
+    parser.add_argument("--nsw", type=int, default=500,
+                        help="Maximum ionic steps (default 500)")
+    parser.add_argument("--ediff", type=float, default=1e-8,
                         help="Electronic convergence in eV (default 1e-7)")
-    parser.add_argument("--ediffg", type=float, default=-1e-3,
+    parser.add_argument("--ediffg", type=float, default=-0.005,
                         help="Ionic convergence. Negative: max force in "
                              "eV/Å (default -1e-3, tight enough for "
                              "phonons)")
@@ -139,6 +139,19 @@ def parse_args():
     parser.add_argument("--dry-run", action="store_true",
                         help="Print the summary and the INCAR, write "
                              "nothing")
+    parser.add_argument("--rattle", choices=["atoms", "cell", "both"],
+                        default=None,
+                        help="Break the symmetry before relaxing: random "
+                             "atomic displacements, random cell strain, "
+                             "or both")
+    parser.add_argument("--rattle-stdev", type=float, default=0.03,
+                        help="Std. dev. of the atomic displacements in Å "
+                             "(default 0.03)")
+    parser.add_argument("--rattle-strain", type=float, default=0.005,
+                        help="Largest cell strain component (default "
+                             "0.005 = 0.5 %%)")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="Random seed of the rattle (default 0)")
     return parser.parse_args()
 
 
@@ -178,6 +191,31 @@ def sort_by_species(atoms, order):
     symbols = atoms.get_chemical_symbols()
     index = sorted(range(len(atoms)), key=lambda i: rank[symbols[i]])
     return atoms[index]
+
+
+def apply_rattle(atoms, args):
+    """
+    Rattle atoms as asked by --rattle (atoms, cell or both).
+
+    Returns the rattled atoms and a one-line note for relax_info.txt.
+    """
+    if args.rattle is None:
+        return atoms, "none"
+    
+    stdev = args.rattle_stdev if args.rattle in ("atoms", "both") else 0.0
+    strain = args.rattle_strain if args.rattle in ("cell", "both") else 0.0
+
+    before = structures.space_group(atoms, symprec=args.symprec)
+    rattled = structures.rattle(atoms, stdev_ang=stdev, max_strain=strain,
+                                seed=args.seed)
+    
+    after = structures.space_group(rattled, symprec=args.symprec)
+
+    note = (f"{args.rattle} (stdev = {stdev:g} Å, max strain = {strain:g}, "
+            f"seed = {args.seed}), {before[0]} ({before[1]}) -> "
+            f"{after[0]} ({after[1]})")
+    
+    return rattled, note
 
 
 def relax_incar(base_text, args):
@@ -258,8 +296,8 @@ def encut_warning(incar_text, potcar, isif):
     return ""
 
 
-def info_text(args, atoms, kpoints, cell_note, order_note, incar,
-              warnings):
+def info_text(args, atoms, kpoints, cell_note, rattle_note, order_note,
+              incar, warnings):
     """Return a plain-text summary of the relaxation setup."""
     symbol, number = structures.space_group(atoms, symprec=args.symprec)
     lattice = structures.lattice_parameters(atoms)
@@ -277,6 +315,7 @@ def info_text(args, atoms, kpoints, cell_note, order_note, incar,
         f"Command:          python {' '.join(sys.argv)}",
         f"Input file:       {args.structure.resolve()}",
         f"Cell:             {cell_note}",
+        f"Rattle:           {rattle_note}",
         "",
         f"Formula:          "
         + "".join(f"{s}{c}" for s, c in zip(species, counts))
@@ -326,6 +365,9 @@ def main():
         cell_note = (f"{args.cell} primitive ({n_read} -> {len(atoms)} "
                      "atoms)")
 
+    # After choosing the cell, so the standardisation cannot undo it
+    atoms, rattle_note = apply_rattle(atoms, args)
+
     if args.kpoints is not None:
         kpoints = np.array(args.kpoints)
     else:
@@ -370,12 +412,17 @@ def main():
         warnings.append("Note: no POTCAR in --template-dir, add it by "
                         "hand in the species order above")
     warnings.append(encut_warning(incar, potcar, args.isif))
+    if args.rattle is not None and not args.no_symmetry:
+        # VASP would keep whatever symmetry the rattle left, e.g. the
+        # inversion centre with --rattle cell
+        warnings.append("WARNING: --rattle without --no-symmetry, VASP "
+                        "keeps the symmetry left after the rattle")
     if args.ibrion in (1, 3) and args.potim is None:
         warnings.append(f"Note: IBRION = {args.ibrion} without POTIM, "
                         "VASP uses 0.5")
 
-    text = info_text(args, atoms, kpoints, cell_note, order_note, incar,
-                     warnings)
+    text = info_text(args, atoms, kpoints, cell_note, rattle_note,
+                     order_note, incar, warnings)
     if args.dry_run:
         print(text)
         return
