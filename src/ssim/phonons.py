@@ -330,12 +330,13 @@ def thermal_properties(
 
     ev_to_kjmol = get_physical_units().EvTokJmol
     n_units = phonon.primitive.Z if per_formula_unit else 1
+
     kjmol_to_ev = 1 / (ev_to_kjmol * n_units)
 
     return pd.DataFrame({
         "temperature_K": tp.temperatures,
-        "free_energy_eV": tp.free_energy * kjmol_to_ev,
-        # J/K/mol -> kJ/K/mol -> eV/K
+        "free_energy_eV": tp.free_energy * kjmol_to_ev, # J/K/mol -> kJ/K/mol -> eV/K
+        "n_units": n_units,
         "entropy_eV_K": tp.entropy / 1000 * kjmol_to_ev,
         "heat_capacity_eV_K": tp.heat_capacity / 1000 * kjmol_to_ev,
     })
