@@ -346,3 +346,41 @@ def compute_energy_distance_matrix(
         index=energies.index,
         columns=energies.index,
     )
+
+def rattle(atoms, stdev_ang=0.03, max_strain=0.0, seed=None):
+    """
+    Return a copy of atoms with random displacements, to break symmetry.
+
+    A relaxation started from a symmetric structure keeps its symmetry
+    (forces and stress have it too), so it can never find a lower
+    symmetry minimum nearby. Small random displacements remove that.
+    The displacements alone keep the cell metric, so a monoclinic cell
+    stays monoclinic: max_strain > 0 also strains the cell randomly.
+
+    Parameters
+    ----------
+    atoms : ASE Atoms
+    stdev_ang : float
+        Standard deviation of the Gaussian displacement of each
+        Cartesian component, in Å (ASE Atoms.rattle). 0 keeps the atoms
+        at their fractional positions.
+    max_strain : float
+        Largest strain component, e.g. 0.005 = 0.5 %. 0 keeps the cell.
+    seed : int, optional
+        Same seed, same rattled structure.
+
+    Returns
+    -------
+    ASE Atoms, a new object; the input is not changed.
+    """
+    rng = np.random.default_rng(seed)
+    rattled = atoms.copy()
+
+    if max_strain > 0:
+        e = rng.uniform(-max_strain, max_strain, (3, 3))
+        strain = 0.5 * (e + e.T)  # symmetric: a strain, not a rotation
+        rattled.set_cell(rattled.cell[:] @ (np.eye(3) + strain),
+                         scale_atoms=True)
+
+    rattled.rattle(stdev=stdev_ang, rng=rng)
+    return rattled
