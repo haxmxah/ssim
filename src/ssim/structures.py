@@ -163,6 +163,21 @@ def primitive_cell(atoms, mode="standard", symprec=1e-5):
     return _input_order(primitive, atoms)
 
 
+def convert_cell(atoms, cell=None, symprec=1e-5):
+    """
+    Return atoms described in the chosen cell convention.
+
+    cell=None: as given.
+    cell="conventional": standard conventional cell (standard_cells).
+    cell="standard", "vaspkit" or "niggli": see primitive_cell.
+    """
+    if cell is None:
+        return atoms
+    if cell == "conventional":
+        return standard_cells(atoms, symprec)[0]
+    return primitive_cell(atoms, cell, symprec)
+
+
 def space_group(atoms, symprec=1e-3):
     """
     Return the space group symbol and number, e.g. ("Cmcm", 63).

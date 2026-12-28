@@ -15,6 +15,7 @@ from ase import Atoms
 
 
 from ssim.structures import (
+    convert_cell,
     interplanar_spacings,
     lattice_parameters,
     n_formula_units,
@@ -22,21 +23,43 @@ from ssim.structures import (
     standard_cells
 )
 
-def read_relaxation(filename):
+def read_relaxation(filename, cell=None, symprec=1e-3):
     """
     Read every ionic step of a VASP run (OUTCAR or vasprun.xml).
 
     Energies are energy(sigma -> 0). The pressure has the VASP sign:
     positive means the cell wants to expand.
 
+    Parameters
+    ----------
+    filename : str or Path
+    cell : None, "standard" or "conventional"
+        Cell in which a, b, c are given: None (default) is the cell of
+        the run, "standard" the standard primitive cell and
+        "conventional" the standard conventional cell. The change of
+        cell is found on the last step and applied to all of them, so
+        a, b, c cannot swap or jump along the relaxation.
+    symprec : float
+        Symmetry tolerance in Å, only used if cell is given.
+
     Returns
     -------
     pd.DataFrame, one row per ionic step, with columns step, energy_eV,
     energy_per_fu_eV, max_force_eV_ang, pressure_GPa, max_stress_GPa,
-    volume_per_fu_ang3, a, b, c (Å).
+    volume_per_fu_ang3, a, b, c (Å). energy_eV is always that of the
+    cell of the run.
     """
+    if cell not in (None, "standard", "conventional"):
+        # The other cells are rotated, so one matrix cannot give them
+        raise ValueError(f"unknown cell {cell!r}: use None, 'standard' "
+                         "or 'conventional'")
+
     frames = read(filename, index=":")
     n_fu = n_formula_units(frames[0])
+
+    # new lattice = to_cell @ lattice of the run (rows are vectors)
+    new_lattice = convert_cell(frames[-1], cell, symprec).cell[:]
+    to_cell = new_lattice @ np.linalg.inv(frames[-1].cell[:])
 
     rows = []
     for step, atoms in enumerate(frames, start=1):
@@ -44,7 +67,7 @@ def read_relaxation(filename):
         forces = atoms.get_forces()
         # ASE stress (eV/Å^3) has the opposite sign to VASP's "in kB" line
         stress_gpa = -atoms.get_stress() / GPa
-        a, b, c = atoms.cell.lengths()
+        a, b, c = np.linalg.norm(to_cell @ atoms.cell[:], axis=1)
         rows.append({
             "step": step,
             "energy_eV": energy,
@@ -59,26 +82,55 @@ def read_relaxation(filename):
         })
     return pd.DataFrame(rows)
 
-def read_final(path, symprec=1e-3):
+
+def read_final(path, symprec=1e-3, cell=None):
     """
     Summarise a VASP run.
 
-    path can be:
-    - a run folder: energies, forces, stress, number of ionic steps and
-      convergence come from OUTCAR (or vasprun.xml if there is no
-      OUTCAR); symmetry and lattice parameters come from POSCAR
-      (initial) and CONTCAR (final), which keep full precision. If
-      POSCAR or CONTCAR are missing, empty or have other species, the
-      first/last frame of the output file is used instead.
-    - an output file (OUTCAR, vasprun.xml, OUTCAR_10, ...): everything
-      comes from that file. Files next to it are not used, since they
-      may belong to other runs.
+    Parameters
+    ----------
+    path : str or Path
+        A run folder or a single output file (OUTCAR, vasprun.xml,
+        OUTCAR_10, ...).
 
+        If a folder is provided, energies, forces, stress, number of
+        ionic steps and convergence come from OUTCAR (or vasprun.xml
+        if there is no OUTCAR). Symmetry and lattice parameters come
+        from POSCAR (initial) and CONTCAR (final), which keep full
+        precision. If POSCAR or CONTCAR are missing, empty or have
+        other species, the first/last frame of the output file is used
+        instead.
+
+        If a single output file is provided, everything comes from
+        that file. Files next to it are not used, since they may belong
+        to other runs.
+
+    symprec : float or sequence of floats, optional
+        Symmetry detection tolerance(s) in Å. Default is 1e-3.
+
+        If multiple tolerances are provided, initial and final space
+        groups and centrosymmetry are evaluated at each tolerance.
+        The first tolerance is used as the reference for the main
+        symmetry columns and for every change of cell.
+
+    cell : None, "conventional", "standard", "vaspkit" or "niggli"
+        Cell of the main lattice parameters (a, b, c, alpha, beta,
+        gamma, volume), see structures.convert_cell. None (default)
+        keeps the cell of the run. Use the same convention for all runs
+        to compare them, e.g. "conventional" for runs made in Niggli
+        and in standard primitive cells.
+
+        It only changes the lattice parameters: n_atoms,
+        n_formula_units and energy_eV are always those of the run. The
+        conv_ and prim_ columns are always the standard cells.
+
+    Notes
+    -----
     OUTCAR positions are rounded to 1e-5 Å, too coarse for a tight
     symprec (use >= 1e-4, ideally 1e-3). initial_structure_source and
-    final_structure_source say where each structure came from.
+    final_structure_source indicate where each structure came from.
 
-    Note: if the run stopped at NSW without converging, CONTCAR may hold
+    If the run stopped at NSW without converging, CONTCAR may hold
     the next predicted positions, not exactly the last OUTCAR frame.
 
     relaxation_converged is read from the OUTCAR line "reached required
@@ -87,42 +139,68 @@ def read_final(path, symprec=1e-3):
 
     Returns
     -------
-    dict with the run name, formula, number of formula units, energy
-    (eV, total, per atom and per formula unit), max force (eV/Å) and the
-    atom it acts on, pressure and max stress component (GPa), lattice
-    parameters, initial/final space groups and centrosymmetry, structure
-    sources, number of ionic steps, whether the relaxation converged,
-    and the conventional and primitive standard cells.
+    dict
+        Run name, formula, number of formula units, energy (eV, total,
+        per atom and per formula unit), max force (eV/Å) and the atom
+        it acts on, pressure and max stress component (GPa), lattice
+        parameters, initial/final space groups and centrosymmetry,
+        structure sources, number of ionic steps, relaxation convergence
+        and conventional and primitive standard cell parameters.
     """
+
+    # Symmetry tolerances
+    symprecs = np.atleast_1d(symprec).astype(float)
+
+    if (
+        symprecs.ndim != 1
+        or symprecs.size == 0
+        or not np.all(np.isfinite(symprecs))
+        or np.any(symprecs <= 0)
+    ):
+        raise ValueError("symprec must contain positive, finite values.")
+
+    ref_symprec = symprecs[0]
+
+    # Read VASP output
     path = Path(path)
     run_dir = path if path.is_dir() else path.parent
     output = _output_file(path)
 
     frames = read(output, index=":")
-    atoms = frames[-1]  # energy, forces and stress of the last step
+    atoms = frames[-1]
     n_fu = n_formula_units(atoms)
 
+    # Read initial and final structures
     if path.is_dir():
         initial_struct, initial_source = _structure_or_frame(
-            run_dir / "POSCAR", frames[0], f"{output.name} first frame")
+            run_dir / "POSCAR",
+            frames[0],
+            f"{output.name} first frame",
+        )
         final_struct, final_source = _structure_or_frame(
-            run_dir / "CONTCAR", atoms, f"{output.name} last frame")
+            run_dir / "CONTCAR",
+            atoms,
+            f"{output.name} last frame",
+        )
     else:
         # A single output file: its neighbours may belong to other runs
-        initial_struct, initial_source = frames[0], f"{output.name} first frame"
-        final_struct, final_source = atoms, f"{output.name} last frame"
+        initial_struct = frames[0]
+        initial_source = f"{output.name} first frame"
 
+        final_struct = atoms
+        final_source = f"{output.name} last frame"
+
+    # Energy, forces and stress
     energy = atoms.get_potential_energy()
     force_norms = np.linalg.norm(atoms.get_forces(), axis=1)
     stress_gpa = -atoms.get_stress() / GPa
 
-    init_symbol, init_number = space_group(initial_struct, symprec=symprec)
-    final_symbol, final_number = space_group(final_struct, symprec=symprec)
-
+    # Relaxation convergence
     converged = None
     if "OUTCAR" in output.name:
         converged = "reached required accuracy" in output.read_text()
 
+    # General properties
     summary = {
         "name": path.name,
         "formula": atoms.get_chemical_formula(empirical=True),
@@ -136,21 +214,51 @@ def read_final(path, symprec=1e-3):
         "pressure_GPa": stress_gpa[:3].mean(),
         "max_stress_GPa": np.abs(stress_gpa).max(),
         "volume_per_fu_ang3": final_struct.get_volume() / n_fu,
-        "initial_space_group": f"{init_symbol} ({init_number})",
-        "is_initial_centrosymmetric": bool(Group(init_number).inversion),
-        "final_space_group": f"{final_symbol} ({final_number})",
-        "is_final_centrosymmetric": bool(Group(final_number).inversion),
         "initial_structure_source": initial_source,
         "final_structure_source": final_source,
         "n_ionic_steps": len(frames),
         "relaxation_converged": converged,
     }
-    summary.update(lattice_parameters(final_struct))
 
-    conventional, primitive = standard_cells(final_struct, symprec=symprec)
+    # Initial and final symmetry at each tolerance
+    for prefix, struct in (
+        ("initial", initial_struct),
+        ("final", final_struct),
+    ):
+        for tol in symprecs:
+            symbol, number = space_group(struct, symprec=tol)
+
+            sg = f"{symbol} ({number})"
+            centrosymmetric = bool(Group(number).inversion)
+
+            # Reference symmetry
+            if tol == ref_symprec:
+                summary[f"{prefix}_space_group"] = sg
+                summary[f"is_{prefix}_centrosymmetric"] = centrosymmetric
+
+            # Additional symmetry columns
+            if len(symprecs) > 1:
+                summary[f"{prefix}_sg_{tol:g}"] = sg
+                summary[f"{prefix}_centrosymmetric_{tol:g}"] = (
+                    centrosymmetric
+                )
+
+    # Final lattice parameters, in the chosen cell
+    summary["cell"] = cell or "as_run"
+    summary.update(
+        lattice_parameters(convert_cell(final_struct, cell, ref_symprec))
+    )
+
+    # Conventional and primitive standard cells
+    conventional, primitive = standard_cells(
+        final_struct,
+        symprec=ref_symprec,
+    )
+
     for prefix, cell_atoms in (("conv", conventional), ("prim", primitive)):
         summary[f"{prefix}_n_atoms"] = len(cell_atoms)
         summary[f"{prefix}_volume_ang3"] = cell_atoms.get_volume()
+
         for key, value in lattice_parameters(cell_atoms).items():
             summary[f"{prefix}_{key}"] = value
 
